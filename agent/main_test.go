@@ -1,9 +1,11 @@
 package main
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHandleExecuteRejectsOversizedBody(t *testing.T) {
@@ -61,5 +63,35 @@ func TestHandleTestfileHeadReturnsHeadersWithoutStreaming(t *testing.T) {
 	}
 	if len(testfileSlots) != 0 {
 		t.Fatal("HEAD request should not acquire a download slot")
+	}
+}
+
+func TestHandleTestfileReleasesSlotAfterStalledWrite(t *testing.T) {
+	previousTimeout := testfileWriteTimeout
+	testfileWriteTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { testfileWriteTimeout = previousTimeout })
+
+	previousSlots := testfileSlots
+	testfileSlots = make(chan struct{}, 1)
+	t.Cleanup(func() { testfileSlots = previousSlots })
+
+	server := httptest.NewServer(http.HandlerFunc(handleTestfile))
+	defer server.Close()
+
+	resp, err := server.Client().Get(server.URL + "/testfile?size=100")
+	if err != nil {
+		t.Fatalf("GET /testfile: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for len(testfileSlots) != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(testfileSlots) != 0 {
+		t.Fatal("stalled download did not release its concurrency slot")
 	}
 }

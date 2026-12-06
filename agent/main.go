@@ -31,8 +31,9 @@ var allowedCommands = map[string]bool{
 }
 
 var (
-	sem           = make(chan struct{}, 10)
-	testfileSlots = make(chan struct{}, 2)
+	sem                  = make(chan struct{}, 10)
+	testfileSlots        = make(chan struct{}, 2)
+	testfileWriteTimeout = 30 * time.Second
 )
 
 var (
@@ -312,12 +313,24 @@ func handleTestfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setTestfileHeaders(w, sizeParam, size)
+	controller := http.NewResponseController(w)
 	buf := make([]byte, 64*1024)
 	var written int64
+	deadlineConfigured := false
 	for written < size {
 		chunk := int64(len(buf))
 		if written+chunk > size {
 			chunk = size - written
+		}
+		if err := controller.SetWriteDeadline(time.Now().Add(testfileWriteTimeout)); err != nil {
+			if written == 0 {
+				http.Error(w, "download write deadlines are unavailable", http.StatusInternalServerError)
+			}
+			return
+		}
+		if !deadlineConfigured {
+			defer controller.SetWriteDeadline(time.Time{})
+			deadlineConfigured = true
 		}
 		n, err := w.Write(buf[:chunk])
 		if err != nil {
