@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   frontend:
-    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: intezio-looking-glass-runners
     steps:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
@@ -22,7 +23,8 @@ jobs:
       - run: bun run build
 
   go:
-    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: intezio-looking-glass-runners
     strategy:
       matrix:
         module:
@@ -37,7 +39,8 @@ jobs:
         working-directory: ${{ matrix.module }}
 
   compose:
-    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: intezio-looking-glass-runners
     steps:
       - uses: actions/checkout@v5
       - run: docker compose config --quiet
