@@ -3,13 +3,17 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,13 +24,17 @@ type ExecuteRequest struct {
 }
 
 var allowedCommands = map[string]bool{
-	"ping":        true,
-	"traceroute":  true,
-	"mtr":         true,
-	"whois":       true,
+	"ping":       true,
+	"traceroute": true,
+	"mtr":        true,
+	"whois":      true,
 }
 
-var sem = make(chan struct{}, 10)
+var (
+	sem                  = make(chan struct{}, 10)
+	testfileSlots        = make(chan struct{}, 2)
+	testfileWriteTimeout = 30 * time.Second
+)
 
 var (
 	ipv4Re   = regexp.MustCompile(`^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$`)
@@ -67,16 +75,16 @@ type DonePayload struct {
 	Error    string `json:"error,omitempty"`
 }
 
-func buildCommand(command, target string) (*exec.Cmd, *exec.Cmd) {
+func buildCommand(ctx context.Context, command, target string) (*exec.Cmd, *exec.Cmd) {
 	switch command {
 	case "ping":
-		return exec.Command("ping", "-c", "4", "-i", "0.2", target), nil
+		return exec.CommandContext(ctx, "ping", "-c", "4", "-i", "0.2", target), nil
 	case "traceroute":
-		return exec.Command("traceroute", "-m", "30", "-w", "3", target), nil
+		return exec.CommandContext(ctx, "traceroute", "-m", "30", "-w", "3", target), nil
 	case "mtr":
-		return exec.Command("mtr", "-T", "-r", "-c", "10", target), nil
+		return exec.CommandContext(ctx, "mtr", "-T", "-r", "-c", "10", target), nil
 	case "whois":
-		return exec.Command("whois", target), nil
+		return exec.CommandContext(ctx, "whois", target), nil
 	}
 	return nil, nil
 }
@@ -92,7 +100,26 @@ func handleExecute(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("POST /execute from %s", r.RemoteAddr)
 	var req ExecuteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Command == "" || req.Target == "" {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "command and target are required"})
+		return
+	}
+	if err := json.NewDecoder(r.Body).Decode(&struct{}{}); err != io.EOF {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+		return
+	}
+	if req.Command == "" || req.Target == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "command and target are required"})
 		return
 	}
@@ -123,7 +150,9 @@ func handleExecute(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
-	cmd1, cmd2 := buildCommand(req.Command, req.Target)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	cmd1, cmd2 := buildCommand(ctx, req.Command, req.Target)
 
 	var stdoutReader *bufio.Scanner
 	var stderrBuf bytes.Buffer
@@ -209,6 +238,9 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
+	if concurrency, err := strconv.Atoi(os.Getenv("TESTFILE_CONCURRENCY")); err == nil && concurrency > 0 {
+		testfileSlots = make(chan struct{}, concurrency)
+	}
 
 	go func() {
 		for {
@@ -245,7 +277,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func handleTestfile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
 
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
@@ -266,16 +298,39 @@ func handleTestfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%sMB.bin\"", sizeParam))
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
+	if r.Method == http.MethodHead {
+		setTestfileHeaders(w, sizeParam, size)
+		return
+	}
 
+	select {
+	case testfileSlots <- struct{}{}:
+		defer func() { <-testfileSlots }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "too many concurrent downloads", http.StatusTooManyRequests)
+		return
+	}
+
+	setTestfileHeaders(w, sizeParam, size)
+	controller := http.NewResponseController(w)
 	buf := make([]byte, 64*1024)
 	var written int64
+	deadlineConfigured := false
 	for written < size {
 		chunk := int64(len(buf))
 		if written+chunk > size {
 			chunk = size - written
+		}
+		if err := controller.SetWriteDeadline(time.Now().Add(testfileWriteTimeout)); err != nil {
+			if written == 0 {
+				http.Error(w, "download write deadlines are unavailable", http.StatusInternalServerError)
+			}
+			return
+		}
+		if !deadlineConfigured {
+			defer controller.SetWriteDeadline(time.Time{})
+			deadlineConfigured = true
 		}
 		n, err := w.Write(buf[:chunk])
 		if err != nil {
@@ -283,4 +338,10 @@ func handleTestfile(w http.ResponseWriter, r *http.Request) {
 		}
 		written += int64(n)
 	}
+}
+
+func setTestfileHeaders(w http.ResponseWriter, sizeParam string, size int64) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%sMB.bin\"", sizeParam))
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 }

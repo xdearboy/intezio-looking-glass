@@ -67,6 +67,14 @@ spec:
                 secretKeyRef:
                   name: looking-glass-secret
                   key: NODES_CONFIG
+            - name: EXECUTE_RATE_PER_MIN
+              value: "20"
+            - name: EXECUTE_CONCURRENCY_PER_IP
+              value: "3"
+            - name: TESTFILE_CONCURRENCY_PER_IP
+              value: "2"
+            - name: TRUST_X_FORWARDED_FOR
+              value: "true"
           resources:
             limits:
               cpu: 1000m

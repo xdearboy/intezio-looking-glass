@@ -40,6 +40,8 @@ spec:
                   key: AGENT_SECRET
             - name: AGENT_PORT
               value: "8080"
+            - name: TESTFILE_CONCURRENCY
+              value: "2"
           livenessProbe:
             httpGet:
               path: /health

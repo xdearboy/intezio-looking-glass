@@ -30,18 +30,24 @@ const Navbar = () => {
   const [isLangOpen, setIsLangOpen] = useState(false);
   const [isServicesOpen, setIsServicesOpen] = useState(false);
 
-  const switchLocale = async (nextLocale: Locale) => {
+  const switchLocale = (nextLocale: Locale) => {
+    if (i18n.language === nextLocale) {
+      setIsLangOpen(false);
+      return;
+    }
+
     setIsPending(true);
-    await fetch('/api/set-locale', {
+    setIsLangOpen(false);
+    void i18n.changeLanguage(nextLocale);
+    document.documentElement.dir = nextLocale === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.lang = nextLocale;
+    void fetch('/api/set-locale', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ locale: nextLocale }),
-    });
-    await i18n.changeLanguage(nextLocale);
-    document.documentElement.dir = nextLocale === 'ar' ? 'rtl' : 'ltr';
-    document.documentElement.lang = nextLocale;
-    setIsPending(false);
-    setIsLangOpen(false);
+    })
+      .catch(() => {})
+      .finally(() => setIsPending(false));
   };
 
   useEffect(() => {
