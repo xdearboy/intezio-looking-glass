@@ -21,6 +21,7 @@ type NodeConfig struct {
 }
 
 var nodes []NodeConfig
+var trustForwardedFor bool
 
 var httpClient = &http.Client{
 	Timeout: 3600 * time.Second,
@@ -34,6 +35,8 @@ var httpClient = &http.Client{
 }
 
 func main() {
+	trustForwardedFor = strings.EqualFold(os.Getenv("TRUST_X_FORWARDED_FOR"), "true")
+
 	raw := os.Getenv("NODES_CONFIG")
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &nodes); err != nil {
@@ -184,10 +187,12 @@ func handleClientIP(w http.ResponseWriter, r *http.Request) {
 }
 
 func extractClientIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		parts := strings.Split(fwd, ",")
-		if ip := parseForwardedIP(parts[len(parts)-1]); ip != "" {
-			return ip
+	if trustForwardedFor {
+		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+			parts := strings.Split(fwd, ",")
+			if ip := parseForwardedIP(parts[len(parts)-1]); ip != "" {
+				return ip
+			}
 		}
 	}
 	if ip := parseForwardedIP(r.Header.Get("X-Real-IP")); ip != "" {

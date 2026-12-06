@@ -90,7 +90,7 @@ bun run build
 ```
 
 ### 2. Running the Proxy
-The proxy requires the environment variables `PORT` and `NODES_CONFIG` (JSON node configuration). `EXECUTE_RATE_PER_MIN` limits executions per IP per minute (default `20`), and `EXECUTE_CONCURRENCY_PER_IP` limits concurrent executions (default `3`). Limits apply per proxy instance. If the proxy is behind a reverse proxy, it must append the real client IP as the last value in `X-Forwarded-For`.
+The proxy requires the environment variables `PORT` and `NODES_CONFIG` (JSON node configuration). `EXECUTE_RATE_PER_MIN` limits executions per IP per minute (default `20`), and `EXECUTE_CONCURRENCY_PER_IP` limits concurrent executions (default `3`). Limits apply per proxy instance. By default, the proxy does not trust `X-Forwarded-For` and uses `X-Real-IP` or the connection address. Set `TRUST_X_FORWARDED_FOR=true` only behind a trusted ingress/reverse proxy that appends the real client IP as the last header value; the Kubernetes template enables this mode for HAProxy.
 
 ```bash
 cd proxy
@@ -128,7 +128,7 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-The UI will be available at `http://localhost:8080` (change the port with `HTTP_PORT`). Compose starts the frontend, proxy, and one agent; the proxy maps it to node `de`, and the UI only shows enabled nodes. In the example, `de` points to the local agent; its health check, testfile, and iperf are available through published ports.
+The UI will be available at `http://localhost:8080` (change the port with `HTTP_PORT`). Compose starts the frontend, proxy, and one agent; the proxy maps it to node `de`, and the UI only shows enabled nodes. In the example, `de` points to the local agent; its health check, testfile, and iperf are available through published ports. Forwarded-IP trust is disabled by default; set `TRUST_X_FORWARDED_FOR=true` in `.env` when running behind a trusted reverse proxy.
 
 To add nodes, list their IDs in `VITE_NODE_IDS` separated by commas (`de,ee,nl,pl`), set `VITE_LG_<ID>_URL` and `VITE_LG_<ID>_IP` for each one, and add the matching agent URLs and secrets to `NODES_CONFIG` for `looking-glass-proxy` in `compose.yaml`. For Estonia, for example, use `VITE_LG_EE_URL`, `VITE_LG_EE_IP`, and node ID `ee`. `VITE_*` addresses are embedded in the frontend at build time, so run `docker compose up --build -d` after changing them. For a public HTTPS site, use HTTPS node URLs and route their domains through a TLS reverse proxy to the agents. Agent ports bind to loopback by default; for a separate reverse-proxy container, configure the Compose network or `AGENT_BIND_ADDRESS` and restrict port access with a firewall. Stop the stack with `docker compose down`.
 

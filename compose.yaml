@@ -24,6 +24,7 @@ services:
     environment:
       PORT: "8080"
       TESTFILE_CONCURRENCY_PER_IP: "2"
+      TRUST_X_FORWARDED_FOR: ${TRUST_X_FORWARDED_FOR:-false}
       NODES_CONFIG: >-
         [{"id":"de","name":"Local agent","url":"http://agent:8080","secret":"${AGENT_SECRET}"}]
     expose:

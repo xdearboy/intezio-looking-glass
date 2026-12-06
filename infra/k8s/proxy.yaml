@@ -73,6 +73,8 @@ spec:
               value: "3"
             - name: TESTFILE_CONCURRENCY_PER_IP
               value: "2"
+            - name: TRUST_X_FORWARDED_FOR
+              value: "true"
           resources:
             limits:
               cpu: 1000m

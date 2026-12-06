@@ -118,3 +118,31 @@ func TestHandleTestfileForwardsHead(t *testing.T) {
 		t.Fatalf("HEAD response body has %d bytes, want 0", res.Body.Len())
 	}
 }
+
+func TestExtractClientIPUsesTrustedForwardedChain(t *testing.T) {
+	previousTrust := trustForwardedFor
+	trustForwardedFor = true
+	t.Cleanup(func() { trustForwardedFor = previousTrust })
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("X-Forwarded-For", "198.51.100.77, 203.0.113.8")
+	req.Header.Set("X-Real-IP", "10.0.0.4")
+
+	if got := extractClientIP(req); got != "203.0.113.8" {
+		t.Fatalf("client IP = %q, want trusted rightmost address", got)
+	}
+}
+
+func TestExtractClientIPIgnoresUntrustedForwardedChain(t *testing.T) {
+	previousTrust := trustForwardedFor
+	trustForwardedFor = false
+	t.Cleanup(func() { trustForwardedFor = previousTrust })
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("X-Forwarded-For", "198.51.100.77")
+	req.Header.Set("X-Real-IP", "203.0.113.8")
+
+	if got := extractClientIP(req); got != "203.0.113.8" {
+		t.Fatalf("client IP = %q, want X-Real-IP when forwarding is untrusted", got)
+	}
+}
