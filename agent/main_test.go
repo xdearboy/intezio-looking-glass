@@ -20,6 +20,28 @@ func TestHandleExecuteRejectsOversizedBody(t *testing.T) {
 	}
 }
 
+func TestValidateTarget(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+		valid  bool
+	}{
+		{name: "IPv4", target: "192.0.2.10", valid: true},
+		{name: "domain", target: "looking-glass.example", valid: true},
+		{name: "shell separator", target: "example.com;id"},
+		{name: "command substitution", target: "$(whoami).example.com"},
+		{name: "spaces", target: "example.com ping"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := validateTarget(tt.target); got != tt.valid {
+				t.Errorf("validateTarget(%q) = %t, want %t", tt.target, got, tt.valid)
+			}
+		})
+	}
+}
+
 func TestHandleTestfileRejectsWhenConcurrencyLimitIsFull(t *testing.T) {
 	previousSlots := testfileSlots
 	testfileSlots = make(chan struct{}, 1)

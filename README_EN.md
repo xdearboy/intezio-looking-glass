@@ -1,17 +1,10 @@
-# Intezio Looking Glass (Leaked / Open Source)
+# Looking Glass
 
-A modern, high-performance, and adaptive Looking Glass tool for network diagnostics, routing analysis, and real-time bandwidth measurement.
+An archived template for network diagnostics, built with a React frontend, Go proxy, and Go agents. It supports `ping`, `traceroute`, `mtr`, `whois`, and bandwidth measurements.
+
+The project is no longer actively maintained. Run it with Docker Compose without Kubernetes or deploy it to Kubernetes. The source and instructions are provided as-is.
 
 ![Looking Glass Interface Screenshot](public/screenshot.png)
-
----
-
-> [!WARNING]
-> **Reason for publication (Leak)**
-> This project is being published as open-source because the owner of the **Intezio** and **1cent** hosting projects (IP Yakovlev Denis Alexandrovich) refused to pay for the development of this Looking Glass tool, as well as the completed user technical support work.
-> The source code is released "as is" for the benefit of the community.
-
----
 
 ## Architecture and Components
 
