@@ -11,7 +11,7 @@ import Navbar from '../layout/Navbar';
 const LookingGlass = () => {
   const t = useTranslations('lookingGlass');
   const locale = useLocale();
-  const [selectedNode, setSelectedNode] = useState<NodeId>('de');
+  const [selectedNode, setSelectedNode] = useState<NodeId>(servers[0]?.value ?? 'de');
   const [command, setCommand] = useState('ping');
   const [target, setTarget] = useState('');
   const [lines, setLines] = useState<string[]>([]);
@@ -70,10 +70,10 @@ const LookingGlass = () => {
   }, [isCommandOpen]);
 
   useEffect(() => {
-    if (isStreaming && outputRef.current) {
+    if (isStreaming && lines.length > 0 && outputRef.current) {
       outputRef.current.scrollTop = outputRef.current.scrollHeight;
     }
-  }, [isStreaming]);
+  }, [isStreaming, lines.length]);
 
   const handleExecute = async () => {
     if (!target.trim()) {

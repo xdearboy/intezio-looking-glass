@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -43,12 +45,15 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
+	execRate := newRateLimiter(envPositiveInt("EXECUTE_RATE_PER_MIN", 20), time.Minute)
+	execConcurrency := newConcurrencyLimiter(envPositiveInt("EXECUTE_CONCURRENCY_PER_IP", 3))
+	testfileConcurrency := newConcurrencyLimiter(envPositiveInt("TESTFILE_CONCURRENCY_PER_IP", 2))
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/execute", withLogging(handleExecute))
+	mux.HandleFunc("POST /api/execute", withLogging(withExecuteLimits(execRate, execConcurrency, handleExecute)))
 	mux.HandleFunc("GET /api/client-ip", withLogging(handleClientIP))
 	mux.HandleFunc("POST /api/set-locale", withLogging(handleSetLocale))
-	mux.HandleFunc("GET /api/testfile", withLogging(handleTestfile))
+	mux.HandleFunc("GET /api/testfile", withLogging(withConcurrencyLimit(testfileConcurrency, "too many concurrent downloads", handleTestfile)))
 	mux.HandleFunc("GET /api/health", withLogging(handleHealth))
 
 	server := &http.Server{
@@ -58,7 +63,7 @@ func main() {
 		WriteTimeout:      3600 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
-		MaxHeaderBytes:    1 << 20, 
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	log.Printf("proxy listening on :%s", port)
@@ -78,14 +83,29 @@ func handleExecute(w http.ResponseWriter, r *http.Request) {
 		Target  string `json:"target"`
 		Node    string `json:"node"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
 		writeJSON(w, 400, map[string]string{"error": "invalid request"})
+		return
+	}
+	if err := json.NewDecoder(r.Body).Decode(&struct{}{}); err != io.EOF {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		return
 	}
 
 	node := findNode(body.Node)
 	if node == nil {
-		writeJSON(w, 500, map[string]string{"error": "nodes not configured"})
+		writeJSON(w, 400, map[string]string{"error": "unknown node"})
 		return
 	}
 
@@ -119,7 +139,14 @@ func handleExecute(w http.ResponseWriter, r *http.Request) {
 		if msg == "" {
 			msg = resp.Status
 		}
-		writeJSON(w, 502, map[string]string{"error": "agent error: " + msg})
+		status := http.StatusBadGateway
+		if resp.StatusCode == http.StatusTooManyRequests {
+			status = http.StatusTooManyRequests
+			if retryAfter := resp.Header.Get("Retry-After"); retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+		}
+		writeJSON(w, status, map[string]string{"error": "agent error: " + msg})
 		return
 	}
 
@@ -128,26 +155,65 @@ func handleExecute(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
 
-	io.Copy(w, resp.Body)
+	streamSSE(w, resp.Body)
+}
+
+func streamSSE(w http.ResponseWriter, body io.Reader) {
+	flusher, _ := w.(http.Flusher)
+	buf := make([]byte, 4096)
+	for {
+		n, err := body.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 func handleClientIP(w http.ResponseWriter, r *http.Request) {
 	ip := extractClientIP(r)
-	w.Header().Set("Cache-Control", "public, max-age=60")
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, 200, map[string]string{"ip": ip})
 }
 
 func extractClientIP(r *http.Request) string {
 	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		return strings.TrimSpace(strings.SplitN(fwd, ",", 2)[0])
+		parts := strings.Split(fwd, ",")
+		if ip := parseForwardedIP(parts[len(parts)-1]); ip != "" {
+			return ip
+		}
 	}
-	if real := r.Header.Get("X-Real-IP"); real != "" {
-		return strings.TrimSpace(real)
+	if ip := parseForwardedIP(r.Header.Get("X-Real-IP")); ip != "" {
+		return ip
 	}
-	return "127.0.0.1"
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
-var validLocales = map[string]bool{"ru": true, "en": true, "ar": true}
+func parseForwardedIP(value string) string {
+	value = strings.TrimSpace(value)
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	}
+	if ip := net.ParseIP(strings.Trim(value, "[]")); ip != nil {
+		return ip.String()
+	}
+	return ""
+}
+
+var validLocales = map[string]bool{
+	"ru": true, "en": true, "ar": true, "kk": true, "uk": true,
+	"de": true, "fr": true, "zh": true, "es": true, "pl": true,
+}
 
 func handleSetLocale(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -178,14 +244,23 @@ func handleTestfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(nodes) == 0 {
+		writeJSON(w, 500, map[string]string{"error": "nodes not configured"})
+		return
+	}
 	node := findNode(nodeID)
 	if node == nil {
-		writeJSON(w, 500, map[string]string{"error": "nodes not configured"})
+		writeJSON(w, 400, map[string]string{"error": "unknown node"})
 		return
 	}
 
 	agentURL := fmt.Sprintf("%s/testfile?size=%s", node.URL, size)
-	resp, err := httpClient.Get(agentURL)
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, agentURL, nil)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "internal error"})
+		return
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		writeJSON(w, 502, map[string]string{"error": "agent unreachable"})
 		return
@@ -214,7 +289,10 @@ func findNode(id string) *NodeConfig {
 			return &nodes[i]
 		}
 	}
-	return &nodes[0]
+	if id == "" {
+		return &nodes[0]
+	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -247,4 +325,10 @@ type responseWriter struct {
 func (rw *responseWriter) WriteHeader(code int) {
 	rw.status = code
 	rw.ResponseWriter.WriteHeader(code)
+}
+
+func (rw *responseWriter) Flush() {
+	if flusher, ok := rw.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }
